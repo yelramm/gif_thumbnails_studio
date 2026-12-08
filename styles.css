@@ -682,15 +682,46 @@ a {
   gap: 8px;
 }
 
-.spec-bg-color {
+.spec-bg-swatch {
+  position: relative;
   width: 28px;
   height: 28px;
-  padding: 0;
+  border-radius: 50%;
   border: 1px solid var(--line-strong);
+  overflow: hidden;
+  flex: none;
+  background: #fff;
+}
+
+.spec-bg-swatch.is-transparent {
+  background:
+    linear-gradient(45deg, #cfcfcf 25%, transparent 25%) -4px 0 / 8px 8px,
+    linear-gradient(-45deg, #cfcfcf 25%, transparent 25%) -4px 0 / 8px 8px,
+    linear-gradient(45deg, transparent 75%, #cfcfcf 75%) -4px 0 / 8px 8px,
+    linear-gradient(-45deg, transparent 75%, #cfcfcf 75%) -4px 0 / 8px 8px,
+    #fff;
+}
+
+.spec-bg-swatch.is-transparent .spec-bg-color {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.spec-bg-color {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   background: transparent;
   overflow: hidden;
   cursor: pointer;
+}
+
+.spec-bg-color:disabled {
+  cursor: default;
 }
 
 .spec-bg-color::-webkit-color-swatch-wrapper {

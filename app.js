@@ -43,6 +43,7 @@ const els = {
   specRadiusRange: document.getElementById("spec-radius-range"),
   specBg: document.getElementById("spec-bg"),
   specBgColor: document.getElementById("spec-bg-color"),
+  specBgSwatch: document.getElementById("spec-bg-swatch"),
 };
 
 /** @type {{id:string,file:File,name:string,url:string,width:number,height:number,duration:number,status:string}[]} */
@@ -90,13 +91,18 @@ function readBackground() {
 
 function syncBgControls() {
   const preset = els.specBg.value;
+  const isTransparent = preset === "transparent";
   const isCustom = preset === "custom";
-  els.specBgColor.disabled = preset === "transparent";
+  els.specBgColor.disabled = isTransparent;
   if (preset === "#ffffff" || preset === "#000000") {
     els.specBgColor.value = preset;
   }
   if (isCustom && els.specBgColor.disabled) {
     els.specBgColor.disabled = false;
+  }
+  if (els.specBgSwatch) {
+    els.specBgSwatch.classList.toggle("is-transparent", isTransparent);
+    els.specBgSwatch.title = isTransparent ? "透明背景" : "背景颜色";
   }
 }
 
