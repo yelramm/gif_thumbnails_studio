@@ -8,10 +8,10 @@ const DEFAULTS = {
   radius: 12,
   background: "transparent",
 };
-const SUPER_SCALE = 4;
-const EXPORT_SCALE = 12;
+const MASK_SCALE = 16;
+const PREVIEW_MASK_SCALE = 8;
 const ALPHA_CUTOFF = 128;
-const MATTE_CLEAR_ALPHA = 10;
+const MATTE_CLEAR_COVERAGE = 0.04;
 
 const els = {
   dropzone: document.getElementById("dropzone"),
@@ -248,7 +248,7 @@ function paintCardPreview(card) {
   }
   const ctx = canvas.getContext("2d", { alpha: true });
   // Preview keeps soft alpha so rounded corners look smooth on the checkerboard.
-  renderFrame(ctx, video, specs, 2, {
+  renderFrame(ctx, video, specs, PREVIEW_MASK_SCALE, {
     edgeMode: "soft",
     fit: job ? getJobFit(job) : defaultFit(),
   });
@@ -408,74 +408,76 @@ function clampJobFit(job, specs) {
   return fit;
 }
 
-function buildRoundedContent(video, specs, scale, fit = defaultFit()) {
-  const { width, height, padding, contentW, contentH, radius } = specs;
-  const hiW = width * scale;
-  const hiH = height * scale;
-  const hiPad = padding * scale;
-  const hiContentW = contentW * scale;
-  const hiContentH = contentH * scale;
-  const hiRadius = radius * scale;
-  const hiFit = {
-    scale: fit.scale,
-    panX: (Number(fit.panX) || 0) * scale,
-    panY: (Number(fit.panY) || 0) * scale,
-  };
-
-  const hiCanvas = document.createElement("canvas");
-  hiCanvas.width = hiW;
-  hiCanvas.height = hiH;
-  const hiCtx = hiCanvas.getContext("2d", { alpha: true });
-
-  // Draw photo clipped to round-rect (browser AA on clip edge).
-  hiCtx.clearRect(0, 0, hiW, hiH);
-  hiCtx.save();
-  hiCtx.imageSmoothingEnabled = true;
-  hiCtx.imageSmoothingQuality = "high";
-  roundRectPath(hiCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
-  hiCtx.clip();
-  drawCover(hiCtx, video, hiPad, hiPad, hiContentW, hiContentH, hiFit);
-  hiCtx.restore();
-
-  // Coverage mask uses canvas AA (no hard binary cut) for PS-like soft silhouette.
-  const mask = document.createElement("canvas");
-  mask.width = hiW;
-  mask.height = hiH;
-  const maskCtx = mask.getContext("2d", { alpha: true });
-  maskCtx.clearRect(0, 0, hiW, hiH);
-  maskCtx.fillStyle = "#ffffff";
-  roundRectPath(maskCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
-  maskCtx.fill();
-
-  hiCtx.globalCompositeOperation = "destination-in";
-  hiCtx.drawImage(mask, 0, 0);
-  hiCtx.globalCompositeOperation = "source-over";
-
-  return { hiCanvas, hiW, hiH };
+function parseRgb(color) {
+  if (color === "transparent") return [255, 255, 255];
+  const hex = normalizeHex(color);
+  return [
+    parseInt(hex.slice(1, 3), 16),
+    parseInt(hex.slice(3, 5), 16),
+    parseInt(hex.slice(5, 7), 16),
+  ];
 }
 
-function chooseMatteHex(hiCanvas) {
-  const ctx = hiCanvas.getContext("2d", { willReadFrequently: true });
-  const { width, height } = hiCanvas;
-  const data = ctx.getImageData(0, 0, width, height).data;
+/** Sharp RGB at 1:1 — never upscale the whole frame then downscale (that caused WebP blur). */
+function sampleSharpContent(specs, video, fit = defaultFit()) {
+  const { width, height, padding, contentW, contentH } = specs;
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { alpha: true, willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.clearRect(0, 0, width, height);
+  drawCover(ctx, video, padding, padding, contentW, contentH, fit);
+  return ctx.getImageData(0, 0, width, height);
+}
+
+/** Only the round-rect mask is supersampled, then averaged down for smooth coverage. */
+function sampleCoverageMask(specs, maskScale = MASK_SCALE) {
+  const { width, height, padding, contentW, contentH, radius } = specs;
+  const mw = Math.max(1, Math.round(width * maskScale));
+  const mh = Math.max(1, Math.round(height * maskScale));
+  const hi = document.createElement("canvas");
+  hi.width = mw;
+  hi.height = mh;
+  const hctx = hi.getContext("2d", { alpha: true });
+  hctx.clearRect(0, 0, mw, mh);
+  hctx.fillStyle = "#ffffff";
+  roundRectPath(
+    hctx,
+    padding * maskScale,
+    padding * maskScale,
+    contentW * maskScale,
+    contentH * maskScale,
+    radius * maskScale
+  );
+  hctx.fill();
+
+  const out = document.createElement("canvas");
+  out.width = width;
+  out.height = height;
+  const octx = out.getContext("2d", { alpha: true, willReadFrequently: true });
+  octx.imageSmoothingEnabled = true;
+  octx.imageSmoothingQuality = "high";
+  octx.clearRect(0, 0, width, height);
+  octx.drawImage(hi, 0, 0, mw, mh, 0, 0, width, height);
+  return octx.getImageData(0, 0, width, height);
+}
+
+function chooseMatteRgb(contentData, coverageData) {
+  const d = contentData.data;
+  const c = coverageData.data;
   let sum = 0;
   let count = 0;
-  for (let i = 0; i < data.length; i += 32) {
-    if (data[i + 3] < 200) continue;
-    sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+  for (let i = 0; i < d.length; i += 16) {
+    if (c[i + 3] < 220) continue;
+    sum += d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
     count += 1;
   }
   const avg = count ? sum / count : 128;
-  // Bright subject → black matte fringe; dark subject → white matte fringe.
-  return avg >= 150 ? "#000000" : "#ffffff";
+  return avg >= 150 ? [0, 0, 0] : [255, 255, 255];
 }
 
-/**
- * Transparent round-rect like Photoshop:
- * - soft: keep real smooth alpha (WebP / preview)
- * - matte: secretly composite on white/black, bake AA fringe into RGB,
- *   then punch only the pure outside back to transparent (GIF-friendly)
- */
 function drawFitOverlay(ctx, specs, fit) {
   const { padding, contentW, contentH, radius } = specs;
   const x = padding;
@@ -511,72 +513,64 @@ function drawFitOverlay(ctx, specs, fit) {
   ctx.restore();
 }
 
-function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { edgeMode = "auto", fit = defaultFit() } = {}) {
+/**
+ * Sharp subject + smooth corners:
+ * - RGB drawn at final resolution (crisp)
+ * - Only round-rect coverage is supersampled (smooth edge)
+ * - soft: real AA alpha (WebP / preview)
+ * - matte: RGB = mix(content, white/black, coverage), outside keyed to transparent (GIF)
+ */
+function renderFrame(outCtx, video, specs, maskScale = MASK_SCALE, { edgeMode = "auto", fit = defaultFit() } = {}) {
   const { width, height, background } = specs;
-  const { hiCanvas, hiW, hiH } = buildRoundedContent(video, specs, scale, fit);
+  const content = sampleSharpContent(specs, video, fit);
+  const coverage = sampleCoverageMask(specs, maskScale);
+  const src = content.data;
+  const cov = coverage.data;
+  const out = outCtx.createImageData(width, height);
+  const dst = out.data;
 
-  outCtx.imageSmoothingEnabled = true;
-  outCtx.imageSmoothingQuality = "high";
-  outCtx.clearRect(0, 0, width, height);
+  const mode =
+    background !== "transparent" ? "opaque" : edgeMode === "matte" ? "matte" : "soft";
 
-  if (background !== "transparent") {
-    const composed = document.createElement("canvas");
-    composed.width = hiW;
-    composed.height = hiH;
-    const cctx = composed.getContext("2d", { alpha: false });
-    cctx.fillStyle = background;
-    cctx.fillRect(0, 0, hiW, hiH);
-    cctx.imageSmoothingEnabled = true;
-    cctx.imageSmoothingQuality = "high";
-    cctx.drawImage(hiCanvas, 0, 0);
-    outCtx.drawImage(composed, 0, 0, hiW, hiH, 0, 0, width, height);
-    return;
-  }
-
-  const mode = edgeMode === "auto" ? "soft" : edgeMode;
-
-  if (mode === "soft") {
-    outCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
-    return;
-  }
-
-  // Matte bake → key outside back to transparent.
-  const matteHex = chooseMatteHex(hiCanvas);
-  const matted = document.createElement("canvas");
-  matted.width = hiW;
-  matted.height = hiH;
-  const mctx = matted.getContext("2d", { alpha: false });
-  mctx.fillStyle = matteHex;
-  mctx.fillRect(0, 0, hiW, hiH);
-  mctx.imageSmoothingEnabled = true;
-  mctx.imageSmoothingQuality = "high";
-  mctx.drawImage(hiCanvas, 0, 0);
-
-  // Coverage guide (soft alpha) at output size — never key holes inside the subject.
-  const cover = document.createElement("canvas");
-  cover.width = width;
-  cover.height = height;
-  const coverCtx = cover.getContext("2d", { alpha: true });
-  coverCtx.imageSmoothingEnabled = true;
-  coverCtx.imageSmoothingQuality = "high";
-  coverCtx.clearRect(0, 0, width, height);
-  coverCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
-  const coverData = coverCtx.getImageData(0, 0, width, height).data;
-
-  outCtx.drawImage(matted, 0, 0, hiW, hiH, 0, 0, width, height);
-  const img = outCtx.getImageData(0, 0, width, height);
-  const data = img.data;
-  for (let i = 0; i < data.length; i += 4) {
-    if (coverData[i + 3] <= MATTE_CLEAR_ALPHA) {
-      data[i] = 0;
-      data[i + 1] = 0;
-      data[i + 2] = 0;
-      data[i + 3] = 0;
-    } else {
-      data[i + 3] = 255;
+  if (mode === "opaque") {
+    const bg = parseRgb(background);
+    for (let i = 0; i < dst.length; i += 4) {
+      const a = cov[i + 3] / 255;
+      dst[i] = Math.round(src[i] * a + bg[0] * (1 - a));
+      dst[i + 1] = Math.round(src[i + 1] * a + bg[1] * (1 - a));
+      dst[i + 2] = Math.round(src[i + 2] * a + bg[2] * (1 - a));
+      dst[i + 3] = 255;
+    }
+  } else if (mode === "soft") {
+    for (let i = 0; i < dst.length; i += 4) {
+      const a = cov[i + 3] / 255;
+      // Premultiply-style cleanup keeps edge RGB stable on checkerboards.
+      dst[i] = src[i];
+      dst[i + 1] = src[i + 1];
+      dst[i + 2] = src[i + 2];
+      dst[i + 3] = Math.round(a * 255);
+    }
+  } else {
+    const matte = chooseMatteRgb(content, coverage);
+    for (let i = 0; i < dst.length; i += 4) {
+      const a = cov[i + 3] / 255;
+      if (a <= MATTE_CLEAR_COVERAGE) {
+        dst[i] = 0;
+        dst[i + 1] = 0;
+        dst[i + 2] = 0;
+        dst[i + 3] = 0;
+      } else {
+        // Secret white/black matte bake, then restore transparency outside.
+        dst[i] = Math.round(src[i] * a + matte[0] * (1 - a));
+        dst[i + 1] = Math.round(src[i + 1] * a + matte[1] * (1 - a));
+        dst[i + 2] = Math.round(src[i + 2] * a + matte[2] * (1 - a));
+        dst[i + 3] = 255;
+      }
     }
   }
-  outCtx.putImageData(img, 0, 0);
+
+  outCtx.clearRect(0, 0, width, height);
+  outCtx.putImageData(out, 0, 0);
 }
 
 function waitForVideoEvent(video, eventName, timeoutMs = 15000) {
@@ -683,7 +677,7 @@ function contentLooksEmpty(imageData, specs) {
   return samples > 0 && colorful / samples < 0.08;
 }
 
-async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale = EXPORT_SCALE, fit = defaultFit() } = {}) {
+async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", maskScale = MASK_SCALE, fit = defaultFit() } = {}) {
   let lastData = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const seekTo = attempt === 0 ? t : Math.min(video.duration || t + 0.05, t + attempt * 0.04);
@@ -693,7 +687,7 @@ async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale 
       await sleep(40);
     }
 
-    renderFrame(ctx, video, specs, scale, { edgeMode, fit });
+    renderFrame(ctx, video, specs, maskScale, { edgeMode, fit });
     lastData = ctx.getImageData(0, 0, specs.width, specs.height);
     if (video.videoWidth > 0 && !contentLooksEmpty(lastData, specs)) {
       return lastData;
@@ -1119,7 +1113,7 @@ async function encodeJob(job, specs, format, onFrameProgress) {
         // Soft alpha + lossless WebP = Photoshop-like smooth transparent corners.
         const frame = await grabExportFrame(work, ctx, specs, t, {
           edgeMode: "soft",
-          scale: EXPORT_SCALE,
+          maskScale: MASK_SCALE,
           fit: clampJobFit(job, specs),
         });
         frames.push({
@@ -1150,7 +1144,7 @@ async function encodeJob(job, specs, format, onFrameProgress) {
       // Transparent GIF: matte on white/black to bake AA, then key outside back to transparent.
       const frame = await grabExportFrame(work, ctx, specs, t, {
         edgeMode: transparent ? "matte" : "soft",
-        scale: EXPORT_SCALE,
+        maskScale: MASK_SCALE,
         fit: clampJobFit(job, specs),
       });
       const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
