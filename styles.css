@@ -632,17 +632,27 @@ a {
 }
 
 .spec-edit input[type="number"] {
-  width: 54px;
+  box-sizing: border-box;
+  width: 72px;
+  min-width: 72px;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: #fff;
-  padding: 5px 8px;
-  font-family: var(--font-display);
+  padding: 6px 10px;
+  font-family: var(--font-body);
   font-size: 13px;
-  letter-spacing: -0.03em;
-  text-align: right;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-align: left;
+  line-height: 1.2;
   -moz-appearance: textfield;
   appearance: textfield;
+}
+
+.spec-edit input[type="number"]:focus {
+  outline: none;
+  border-color: var(--ink);
+  box-shadow: 0 0 0 3px rgba(223, 255, 79, 0.55);
 }
 
 .spec-edit input[type="number"]::-webkit-outer-spin-button,

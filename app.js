@@ -118,18 +118,19 @@ function readSpecs() {
   return { width, height, padding, contentW, contentH, radius, background };
 }
 
-function syncSpecInputs(specs = readSpecs()) {
-  els.specWidth.value = String(specs.width);
-  els.specHeight.value = String(specs.height);
-  els.specPadding.value = String(specs.padding);
-  els.specRadius.value = String(specs.radius);
+function syncSpecInputs(specs = readSpecs(), { rewriteFields = true } = {}) {
+  if (rewriteFields) {
+    els.specWidth.value = String(specs.width);
+    els.specHeight.value = String(specs.height);
+    els.specPadding.value = String(specs.padding);
+    els.specRadius.value = String(specs.radius);
+  }
   els.specWidthRange.value = String(specs.width);
   els.specHeightRange.value = String(specs.height);
-  els.specPaddingRange.value = String(specs.padding);
-  els.specRadiusRange.max = String(Math.max(0, Math.floor(Math.min(specs.contentW, specs.contentH) / 2)));
   els.specPaddingRange.max = String(Math.max(0, Math.floor((Math.min(specs.width, specs.height) - 8) / 2)));
-  els.specRadiusRange.value = String(specs.radius);
+  els.specRadiusRange.max = String(Math.max(0, Math.floor(Math.min(specs.contentW, specs.contentH) / 2)));
   els.specPaddingRange.value = String(specs.padding);
+  els.specRadiusRange.value = String(specs.radius);
   syncBgControls();
 
   document.documentElement.style.setProperty("--canvas-w", `${specs.width}px`);
@@ -146,17 +147,28 @@ function syncSpecInputs(specs = readSpecs()) {
 }
 
 function bindSpecPair(numberEl, rangeEl) {
-  const syncFromNumber = () => {
-    rangeEl.value = numberEl.value;
-    syncControls();
+  const commitNumber = () => {
+    syncSpecInputs(readSpecs(), { rewriteFields: true });
+    updateExportLabel();
   };
-  const syncFromRange = () => {
+
+  numberEl.addEventListener("input", () => {
+    // Allow empty/partial typing without clamping the field back (e.g. "" -> 64).
+    if (numberEl.value.trim() === "") return;
+    const n = Number(numberEl.value);
+    if (!Number.isFinite(n)) return;
+    rangeEl.value = String(n);
+    syncSpecInputs(readSpecs(), { rewriteFields: false });
+    updateExportLabel();
+  });
+  numberEl.addEventListener("change", commitNumber);
+  numberEl.addEventListener("blur", commitNumber);
+
+  rangeEl.addEventListener("input", () => {
     numberEl.value = rangeEl.value;
-    syncControls();
-  };
-  numberEl.addEventListener("input", syncFromNumber);
-  numberEl.addEventListener("change", () => syncSpecInputs(readSpecs()));
-  rangeEl.addEventListener("input", syncFromRange);
+    syncSpecInputs(readSpecs(), { rewriteFields: true });
+    updateExportLabel();
+  });
 }
 
 function allJobVideos() {
