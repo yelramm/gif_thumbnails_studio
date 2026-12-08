@@ -11,7 +11,21 @@ const DEFAULTS = {
 const MASK_SCALE = 16;
 const PREVIEW_MASK_SCALE = 8;
 const ALPHA_CUTOFF = 128;
-const MATTE_CLEAR_COVERAGE = 0.04;
+/** Outside this coverage = hard-kill (true geometric round-rect cut). */
+const MASK_HARD_CLEAR = 0.02;
+/** Above this coverage always stays opaque (solid interior). */
+const MASK_SOLID = 0.97;
+/** 8×8 Bayer matrix normalized to 0..1 — stable across GIF frames (no shimmer). */
+const BAYER8 = [
+  [0 / 64, 48 / 64, 12 / 64, 60 / 64, 3 / 64, 51 / 64, 15 / 64, 63 / 64],
+  [32 / 64, 16 / 64, 44 / 64, 28 / 64, 35 / 64, 19 / 64, 47 / 64, 31 / 64],
+  [8 / 64, 56 / 64, 4 / 64, 52 / 64, 11 / 64, 59 / 64, 7 / 64, 55 / 64],
+  [40 / 64, 24 / 64, 36 / 64, 20 / 64, 43 / 64, 27 / 64, 39 / 64, 23 / 64],
+  [2 / 64, 50 / 64, 14 / 64, 62 / 64, 1 / 64, 49 / 64, 13 / 64, 61 / 64],
+  [34 / 64, 18 / 64, 46 / 64, 30 / 64, 33 / 64, 17 / 64, 45 / 64, 29 / 64],
+  [10 / 64, 58 / 64, 6 / 64, 54 / 64, 9 / 64, 57 / 64, 5 / 64, 53 / 64],
+  [42 / 64, 26 / 64, 38 / 64, 22 / 64, 41 / 64, 25 / 64, 37 / 64, 21 / 64],
+];
 
 const els = {
   dropzone: document.getElementById("dropzone"),
@@ -518,7 +532,7 @@ function drawFitOverlay(ctx, specs, fit) {
  * - RGB drawn at final resolution (crisp)
  * - Only round-rect coverage is supersampled (smooth edge)
  * - soft: real AA alpha (WebP / preview)
- * - matte: RGB = mix(content, white/black, coverage), outside keyed to transparent (GIF)
+ * - matte: GIF 1-bit path — geometric round-rect cut + Bayer dither + white/black matte
  */
 function renderFrame(outCtx, video, specs, maskScale = MASK_SCALE, { edgeMode = "auto", fit = defaultFit() } = {}) {
   const { width, height, background } = specs;
@@ -558,16 +572,33 @@ function renderFrame(outCtx, video, specs, maskScale = MASK_SCALE, { edgeMode = 
       }
     }
   } else {
+    // GIF cannot do partial alpha. Approximate a soft round-rect by:
+    // 1) hard-cutting anything outside the supersampled mask
+    // 2) Bayer-dithering the coverage fringe (stable across frames)
+    // 3) baking white/black matte into kept fringe RGB
     const matte = chooseMatteRgb(content, coverage);
-    for (let i = 0; i < dst.length; i += 4) {
-      const a = cov[i + 3] / 255;
-      if (a <= MATTE_CLEAR_COVERAGE) {
-        dst[i] = 0;
-        dst[i + 1] = 0;
-        dst[i + 2] = 0;
-        dst[i + 3] = 0;
-      } else {
-        // Secret white/black matte bake, then restore transparency outside.
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const a = cov[i + 3] / 255;
+        if (a <= MASK_HARD_CLEAR) {
+          dst[i] = 0;
+          dst[i + 1] = 0;
+          dst[i + 2] = 0;
+          dst[i + 3] = 0;
+          continue;
+        }
+
+        const threshold = BAYER8[y & 7][x & 7];
+        const keep = a >= MASK_SOLID || a > threshold * 0.9 + 0.05;
+        if (!keep) {
+          dst[i] = 0;
+          dst[i + 1] = 0;
+          dst[i + 2] = 0;
+          dst[i + 3] = 0;
+          continue;
+        }
+
         dst[i] = Math.round(src[i] * a + matte[0] * (1 - a));
         dst[i + 1] = Math.round(src[i + 1] * a + matte[1] * (1 - a));
         dst[i + 2] = Math.round(src[i + 2] * a + matte[2] * (1 - a));
@@ -578,6 +609,25 @@ function renderFrame(outCtx, video, specs, maskScale = MASK_SCALE, { edgeMode = 
 
   outCtx.clearRect(0, 0, width, height);
   outCtx.putImageData(out, 0, 0);
+}
+
+/**
+ * Final geometric cut with the same round-rect as Radius:
+ * anything outside the supersampled mask is forced transparent before GIF quantize.
+ */
+function cutToRoundRectMask(imageData, specs, maskScale = MASK_SCALE) {
+  const coverage = sampleCoverageMask(specs, maskScale);
+  const cov = coverage.data;
+  const rgba = imageData.data;
+  for (let i = 0; i < rgba.length; i += 4) {
+    if (cov[i + 3] / 255 <= MASK_HARD_CLEAR) {
+      rgba[i] = 0;
+      rgba[i + 1] = 0;
+      rgba[i + 2] = 0;
+      rgba[i + 3] = 0;
+    }
+  }
+  return imageData;
 }
 
 function waitForVideoEvent(video, eventName, timeoutMs = 15000) {
@@ -1180,12 +1230,13 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
     for (let i = 0; i < frameCount; i++) {
       const t = Math.min(duration, i / fps);
-      // Transparent GIF: matte on white/black to bake AA, then key outside back to transparent.
+      // Transparent GIF: dithered round-rect mask + matte, then a final geometric cut.
       const frame = await grabExportFrame(work, ctx, specs, t, {
         edgeMode: transparent ? "matte" : "soft",
         maskScale: MASK_SCALE,
         fit: clampJobFit(job, specs),
       });
+      if (transparent) cutToRoundRectMask(frame, specs, MASK_SCALE);
       const { index, palette } = buildTransparentIndex(
         frame.data,
         specs.width,
