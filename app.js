@@ -229,8 +229,7 @@ function formatLabel(format = readExportFormat()) {
 function setExportProgress(pct, labelText) {
   const p = Math.max(0, Math.min(100, Math.round(pct)));
   els.exportBtn.style.setProperty("--export-progress", `${p}%`);
-  if (els.exportBtnFill) els.exportBtnFill.style.width = `${p}%`;
-  els.exportBtn.classList.toggle("is-busy", exporting && p > 0);
+  els.exportBtn.classList.toggle("is-busy", exporting);
   if (labelText != null && els.exportBtnLabel) {
     els.exportBtnLabel.textContent = labelText;
   }
@@ -241,10 +240,15 @@ function updateExportLabel() {
   const n = queue.length;
   const label = formatLabel();
   if (!exporting) {
-    setExportProgress(0, n > 1 ? `批量导出 ${label}（${n}）` : `导出 ${label}`);
     els.exportBtn.classList.remove("is-busy");
+    els.exportBtn.style.setProperty("--export-progress", "0%");
+    if (els.exportBtnLabel) {
+      els.exportBtnLabel.textContent = n > 1 ? `批量导出 ${label}（${n}）` : `导出 ${label}`;
+    }
   }
-  els.exportBtn.disabled = exporting || n === 0;
+  // Keep clickable look during export — block re-entry via `exporting`, not opacity fade.
+  els.exportBtn.disabled = n === 0;
+  els.exportBtn.setAttribute("aria-disabled", exporting || n === 0 ? "true" : "false");
 }
 
 function jobBaseName(job) {
@@ -1359,7 +1363,7 @@ async function exportBatch() {
 
   exporting = true;
   updateExportLabel();
-  setExportProgress(0, queue.length > 1 ? `批量导出 ${label} 0%` : `导出 ${label} 0%`);
+  setExportProgress(1, queue.length > 1 ? `批量导出 ${label} 1%` : `导出 ${label} 1%`);
   setStatus("");
 
   for (const video of allJobVideos()) video.pause();
@@ -1419,6 +1423,7 @@ async function exportBatch() {
     } else {
       setStatus(`完成 ${success} 个，失败 ${failed} 个。可在队列中查看。`, "is-error");
     }
+    await sleep(450);
   } finally {
     exporting = false;
     updateExportLabel();

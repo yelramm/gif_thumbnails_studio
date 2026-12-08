@@ -231,15 +231,7 @@ a {
 }
 
 .btn-export-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: var(--export-progress);
-  background: var(--acid);
-  pointer-events: none;
-  z-index: 0;
-  transition: width 0.12s linear;
+  display: none;
 }
 
 .btn-export-label {
@@ -247,20 +239,27 @@ a {
   z-index: 1;
 }
 
-.btn-export.is-busy {
-  background: var(--ink) !important;
+/* Black → theme green fill. Keep full opacity even while aria-disabled. */
+.btn-export.is-busy,
+.btn-export.is-busy:disabled {
+  opacity: 1 !important;
   transform: none !important;
   cursor: progress;
+  background: linear-gradient(
+    90deg,
+    var(--acid) 0 var(--export-progress),
+    var(--ink) var(--export-progress) 100%
+  ) !important;
+  box-shadow: 0 8px 18px rgba(17, 17, 17, 0.18);
 }
 
 .btn-export.is-busy .btn-export-label {
+  /* Ink on acid, white on remaining black. */
   color: transparent;
   background: linear-gradient(
     90deg,
-    var(--ink) 0%,
-    var(--ink) var(--export-progress),
-    #fff var(--export-progress),
-    #fff 100%
+    var(--ink) 0 var(--export-progress),
+    #fff var(--export-progress) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
