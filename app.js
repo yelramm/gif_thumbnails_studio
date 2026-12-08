@@ -544,11 +544,18 @@ function renderFrame(outCtx, video, specs, maskScale = MASK_SCALE, { edgeMode = 
   } else if (mode === "soft") {
     for (let i = 0; i < dst.length; i += 4) {
       const a = cov[i + 3] / 255;
-      // Premultiply-style cleanup keeps edge RGB stable on checkerboards.
-      dst[i] = src[i];
-      dst[i + 1] = src[i + 1];
-      dst[i + 2] = src[i + 2];
-      dst[i + 3] = Math.round(a * 255);
+      if (a <= 0) {
+        dst[i] = 0;
+        dst[i + 1] = 0;
+        dst[i + 2] = 0;
+        dst[i + 3] = 0;
+      } else {
+        // Straight alpha: keep sharp RGB, only coverage softens the corner.
+        dst[i] = src[i];
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = src[i + 2];
+        dst[i + 3] = Math.round(a * 255);
+      }
     }
   } else {
     const matte = chooseMatteRgb(content, coverage);
@@ -810,9 +817,10 @@ function bindJobFitControls(card, job) {
   );
 }
 
-function buildTransparentIndex(rgba, paletteSize = 255, transparent) {
+function buildTransparentIndex(rgba, width, height, paletteSize = 255, transparent) {
   const opaqueSamples = [];
   const solid = new Uint8ClampedArray(rgba.length);
+  const pixelCount = width * height;
 
   for (let i = 0; i < rgba.length; i += 4) {
     const isClear = transparent && rgba[i + 3] < ALPHA_CUTOFF;
@@ -830,6 +838,37 @@ function buildTransparentIndex(rgba, paletteSize = 255, transparent) {
     }
   }
 
+  // Bias palette toward matte AA fringe so 1-bit GIF transparency keeps soft corners.
+  if (transparent && width > 0 && height > 0) {
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const p = y * width + x;
+        const i = p * 4;
+        if (rgba[i + 3] < ALPHA_CUTOFF) continue;
+        let fringe = x === 0 || y === 0 || x === width - 1 || y === height - 1;
+        if (!fringe) {
+          const n = [
+            p - 1,
+            p + 1,
+            p - width,
+            p + width,
+          ];
+          for (const q of n) {
+            if (q < 0 || q >= pixelCount) continue;
+            if (rgba[q * 4 + 3] < ALPHA_CUTOFF) {
+              fringe = true;
+              break;
+            }
+          }
+        }
+        if (!fringe) continue;
+        for (let k = 0; k < 16; k++) {
+          opaqueSamples.push(rgba[i], rgba[i + 1], rgba[i + 2], 255);
+        }
+      }
+    }
+  }
+
   const colors =
     opaqueSamples.length === 0
       ? [[0, 0, 0]]
@@ -841,7 +880,7 @@ function buildTransparentIndex(rgba, paletteSize = 255, transparent) {
     : colors.slice(0, 256);
   while (palette.length < 2) palette.push([0, 0, 0]);
 
-  const index = new Uint8Array((rgba.length / 4) | 0);
+  const index = new Uint8Array(pixelCount);
   for (let p = 0, i = 0; p < index.length; p++, i += 4) {
     if (transparent && rgba[i + 3] < ALPHA_CUTOFF) {
       index[p] = 0;
@@ -1147,7 +1186,13 @@ async function encodeJob(job, specs, format, onFrameProgress) {
         maskScale: MASK_SCALE,
         fit: clampJobFit(job, specs),
       });
-      const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
+      const { index, palette } = buildTransparentIndex(
+        frame.data,
+        specs.width,
+        specs.height,
+        255,
+        transparent
+      );
 
       gif.writeFrame(index, specs.width, specs.height, {
         palette,
