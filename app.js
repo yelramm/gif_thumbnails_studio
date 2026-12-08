@@ -47,12 +47,24 @@ const els = {
   specBgSwatch: document.getElementById("spec-bg-swatch"),
 };
 
-/** @type {{id:string,file:File,name:string,url:string,width:number,height:number,duration:number,status:string}[]} */
+/** @type {{id:string,file:File,name:string,url:string,width:number,height:number,duration:number,status:string,fit:{scale:number,panX:number,panY:number}}[]} */
 let queue = [];
 let activeId = null;
 let exporting = false;
 let dragDepth = 0;
 let jobSeq = 0;
+
+/** @type {null | {jobId:string, mode:"pan"|"scale", pointerId:number, startX:number, startY:number, panX:number, panY:number, scale:number, centerX:number, centerY:number, startDist:number}} */
+let fitGesture = null;
+
+function defaultFit() {
+  return { scale: 1, panX: 0, panY: 0 };
+}
+
+function getJobFit(job) {
+  if (!job.fit) job.fit = defaultFit();
+  return job.fit;
+}
 
 function setStatus(message, type = "") {
   if (!els.status) return;
@@ -228,6 +240,7 @@ function paintCardPreview(card) {
   const canvas = card.querySelector(".job-preview");
   if (!video || !canvas || video.readyState < 2) return;
 
+  const job = queue.find((item) => item.id === card.dataset.id);
   const specs = readSpecs();
   if (canvas.width !== specs.width || canvas.height !== specs.height) {
     canvas.width = specs.width;
@@ -235,7 +248,13 @@ function paintCardPreview(card) {
   }
   const ctx = canvas.getContext("2d", { alpha: true });
   // Preview keeps soft alpha so rounded corners look smooth on the checkerboard.
-  renderFrame(ctx, video, specs, 2, { edgeMode: "soft" });
+  renderFrame(ctx, video, specs, 2, {
+    edgeMode: "soft",
+    fit: job ? getJobFit(job) : defaultFit(),
+  });
+  if (job && job.id === activeId) {
+    drawFitOverlay(ctx, specs, getJobFit(job));
+  }
 }
 
 function paintAllPreviews() {
@@ -267,15 +286,18 @@ function createJobCard(job, index) {
   if (job.status === "error") card.classList.add("is-error");
 
   const specs = readSpecs();
+  getJobFit(job);
   card.innerHTML = `
     <div class="job-card-top">
       <span class="job-index">${String(index + 1).padStart(2, "0")}</span>
       <span class="job-state">${statusLabel(job.status)}</span>
+      <button class="job-fit-reset text-link" type="button" data-fit-reset="${job.id}" title="复位画面">复位</button>
       <button class="job-remove" type="button" data-remove="${job.id}" aria-label="移除">×</button>
     </div>
-    <div class="job-frame">
+    <div class="job-frame" data-fit-frame="${job.id}">
       <canvas class="job-preview" width="${specs.width}" height="${specs.height}"></canvas>
       <video class="job-video" muted playsinline loop autoplay src="${job.url}"></video>
+      <div class="job-fit-hint">拖拽移动 · 滚轮/角点缩放</div>
     </div>
     <p class="job-name" title="${job.name.replace(/"/g, "&quot;")}">${job.name}</p>
     <p class="job-meta">${job.width}×${job.height} · ${Number(job.duration).toFixed(2)}s</p>
@@ -290,6 +312,7 @@ function createJobCard(job, index) {
   };
   video.addEventListener("loadeddata", startPaint, { once: true });
   video.addEventListener("playing", () => ensurePreviewLoop());
+  bindJobFitControls(card, job);
 
   return card;
 }
@@ -356,20 +379,36 @@ function roundRectPath(ctx, x, y, w, h, r) {
   }
 }
 
-function drawCover(ctx, video, x, y, w, h) {
+function drawCover(ctx, video, x, y, w, h, fit = defaultFit()) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   if (!vw || !vh) return;
 
-  const scale = Math.max(w / vw, h / vh);
-  const sw = w / scale;
-  const sh = h / scale;
-  const sx = (vw - sw) / 2;
-  const sy = (vh - sh) / 2;
-  ctx.drawImage(video, sx, sy, sw, sh, x, y, w, h);
+  const cover = Math.max(w / vw, h / vh);
+  const zoom = Math.max(0.2, Number(fit.scale) || 1);
+  const dw = vw * cover * zoom;
+  const dh = vh * cover * zoom;
+  const dx = x + (w - dw) / 2 + (Number(fit.panX) || 0);
+  const dy = y + (h - dh) / 2 + (Number(fit.panY) || 0);
+  ctx.drawImage(video, 0, 0, vw, vh, dx, dy, dw, dh);
 }
 
-function buildRoundedContent(video, specs, scale) {
+function clampJobFit(job, specs) {
+  const fit = getJobFit(job);
+  fit.scale = clamp(Number(fit.scale) || 1, 0.5, 4);
+  const vw = job.width || 1;
+  const vh = job.height || 1;
+  const cover = Math.max(specs.contentW / vw, specs.contentH / vh);
+  const dw = vw * cover * fit.scale;
+  const dh = vh * cover * fit.scale;
+  const maxX = Math.max(8, (dw - specs.contentW) / 2 + specs.contentW * 0.35);
+  const maxY = Math.max(8, (dh - specs.contentH) / 2 + specs.contentH * 0.35);
+  fit.panX = clamp(Number(fit.panX) || 0, -maxX, maxX);
+  fit.panY = clamp(Number(fit.panY) || 0, -maxY, maxY);
+  return fit;
+}
+
+function buildRoundedContent(video, specs, scale, fit = defaultFit()) {
   const { width, height, padding, contentW, contentH, radius } = specs;
   const hiW = width * scale;
   const hiH = height * scale;
@@ -377,6 +416,11 @@ function buildRoundedContent(video, specs, scale) {
   const hiContentW = contentW * scale;
   const hiContentH = contentH * scale;
   const hiRadius = radius * scale;
+  const hiFit = {
+    scale: fit.scale,
+    panX: (Number(fit.panX) || 0) * scale,
+    panY: (Number(fit.panY) || 0) * scale,
+  };
 
   const hiCanvas = document.createElement("canvas");
   hiCanvas.width = hiW;
@@ -390,7 +434,7 @@ function buildRoundedContent(video, specs, scale) {
   hiCtx.imageSmoothingQuality = "high";
   roundRectPath(hiCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
   hiCtx.clip();
-  drawCover(hiCtx, video, hiPad, hiPad, hiContentW, hiContentH);
+  drawCover(hiCtx, video, hiPad, hiPad, hiContentW, hiContentH, hiFit);
   hiCtx.restore();
 
   // Coverage mask uses canvas AA (no hard binary cut) for PS-like soft silhouette.
@@ -432,9 +476,44 @@ function chooseMatteHex(hiCanvas) {
  * - matte: secretly composite on white/black, bake AA fringe into RGB,
  *   then punch only the pure outside back to transparent (GIF-friendly)
  */
-function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { edgeMode = "auto" } = {}) {
+function drawFitOverlay(ctx, specs, fit) {
+  const { padding, contentW, contentH, radius } = specs;
+  const x = padding;
+  const y = padding;
+  ctx.save();
+  ctx.strokeStyle = "rgba(17, 17, 17, 0.55)";
+  ctx.lineWidth = 1.25;
+  ctx.setLineDash([4, 3]);
+  roundRectPath(ctx, x + 0.5, y + 0.5, contentW - 1, contentH - 1, Math.max(0, radius - 1));
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const handle = 7;
+  const points = [
+    [x, y],
+    [x + contentW, y],
+    [x, y + contentH],
+    [x + contentW, y + contentH],
+  ];
+  ctx.fillStyle = "#111";
+  ctx.strokeStyle = "#dfff4f";
+  ctx.lineWidth = 1.5;
+  for (const [px, py] of points) {
+    ctx.beginPath();
+    ctx.rect(px - handle / 2, py - handle / 2, handle, handle);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = "rgba(17, 17, 17, 0.55)";
+  ctx.font = "10px Manrope, sans-serif";
+  ctx.fillText(`${Math.round((fit.scale || 1) * 100)}%`, x + 6, y + contentH - 8);
+  ctx.restore();
+}
+
+function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { edgeMode = "auto", fit = defaultFit() } = {}) {
   const { width, height, background } = specs;
-  const { hiCanvas, hiW, hiH } = buildRoundedContent(video, specs, scale);
+  const { hiCanvas, hiW, hiH } = buildRoundedContent(video, specs, scale, fit);
 
   outCtx.imageSmoothingEnabled = true;
   outCtx.imageSmoothingQuality = "high";
@@ -604,7 +683,7 @@ function contentLooksEmpty(imageData, specs) {
   return samples > 0 && colorful / samples < 0.08;
 }
 
-async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale = EXPORT_SCALE } = {}) {
+async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale = EXPORT_SCALE, fit = defaultFit() } = {}) {
   let lastData = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const seekTo = attempt === 0 ? t : Math.min(video.duration || t + 0.05, t + attempt * 0.04);
@@ -614,7 +693,7 @@ async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale 
       await sleep(40);
     }
 
-    renderFrame(ctx, video, specs, scale, { edgeMode });
+    renderFrame(ctx, video, specs, scale, { edgeMode, fit });
     lastData = ctx.getImageData(0, 0, specs.width, specs.height);
     if (video.videoWidth > 0 && !contentLooksEmpty(lastData, specs)) {
       return lastData;
@@ -622,6 +701,119 @@ async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale 
     await sleep(30 + attempt * 20);
   }
   return lastData;
+}
+
+function canvasPointFromEvent(canvas, event, specs) {
+  const rect = canvas.getBoundingClientRect();
+  const x = ((event.clientX - rect.left) / Math.max(1, rect.width)) * specs.width;
+  const y = ((event.clientY - rect.top) / Math.max(1, rect.height)) * specs.height;
+  return { x, y };
+}
+
+function hitFitHandle(point, specs) {
+  const { padding, contentW, contentH } = specs;
+  const handles = [
+    { id: "tl", x: padding, y: padding },
+    { id: "tr", x: padding + contentW, y: padding },
+    { id: "bl", x: padding, y: padding + contentH },
+    { id: "br", x: padding + contentW, y: padding + contentH },
+  ];
+  const threshold = 12;
+  for (const handle of handles) {
+    if (Math.hypot(point.x - handle.x, point.y - handle.y) <= threshold) {
+      return handle.id;
+    }
+  }
+  return null;
+}
+
+function bindJobFitControls(card, job) {
+  const frame = card.querySelector(".job-frame");
+  const canvas = card.querySelector(".job-preview");
+  if (!frame || !canvas) return;
+
+  frame.addEventListener("pointerdown", (e) => {
+    if (exporting) return;
+    if (e.button != null && e.button !== 0) return;
+    if (e.target.closest(".job-remove, .job-fit-reset")) return;
+
+    activeId = job.id;
+    card.classList.add("is-active");
+    for (const other of els.previewBoard.querySelectorAll(".job-card")) {
+      other.classList.toggle("is-active", other === card);
+    }
+
+    const specs = readSpecs();
+    const fit = clampJobFit(job, specs);
+    const point = canvasPointFromEvent(canvas, e, specs);
+    const handle = hitFitHandle(point, specs);
+    const centerX = specs.padding + specs.contentW / 2 + fit.panX;
+    const centerY = specs.padding + specs.contentH / 2 + fit.panY;
+    fitGesture = {
+      jobId: job.id,
+      mode: handle ? "scale" : "pan",
+      pointerId: e.pointerId,
+      startX: point.x,
+      startY: point.y,
+      panX: fit.panX,
+      panY: fit.panY,
+      scale: fit.scale,
+      centerX,
+      centerY,
+      startDist: Math.max(8, Math.hypot(point.x - centerX, point.y - centerY)),
+    };
+    frame.classList.add("is-fitting");
+    frame.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+    paintCardPreview(card);
+  });
+
+  frame.addEventListener("pointermove", (e) => {
+    if (!fitGesture || fitGesture.jobId !== job.id || fitGesture.pointerId !== e.pointerId) return;
+    const specs = readSpecs();
+    const fit = getJobFit(job);
+    const point = canvasPointFromEvent(canvas, e, specs);
+
+    if (fitGesture.mode === "pan") {
+      fit.panX = fitGesture.panX + (point.x - fitGesture.startX);
+      fit.panY = fitGesture.panY + (point.y - fitGesture.startY);
+    } else {
+      const dist = Math.max(8, Math.hypot(point.x - fitGesture.centerX, point.y - fitGesture.centerY));
+      fit.scale = fitGesture.scale * (dist / fitGesture.startDist);
+    }
+    clampJobFit(job, specs);
+    paintCardPreview(card);
+    e.preventDefault();
+  });
+
+  const endGesture = (e) => {
+    if (!fitGesture || fitGesture.jobId !== job.id) return;
+    if (e && fitGesture.pointerId !== e.pointerId) return;
+    fitGesture = null;
+    frame.classList.remove("is-fitting");
+    paintCardPreview(card);
+  };
+
+  frame.addEventListener("pointerup", endGesture);
+  frame.addEventListener("pointercancel", endGesture);
+
+  frame.addEventListener(
+    "wheel",
+    (e) => {
+      if (exporting) return;
+      e.preventDefault();
+      activeId = job.id;
+      const specs = readSpecs();
+      const fit = getJobFit(job);
+      const factor = e.deltaY > 0 ? 0.94 : 1.06;
+      fit.scale *= factor;
+      clampJobFit(job, specs);
+      paintCardPreview(card);
+      ensurePreviewLoop();
+    },
+    { passive: false }
+  );
 }
 
 function buildTransparentIndex(rgba, paletteSize = 255, transparent) {
@@ -820,6 +1012,7 @@ async function addFiles(files) {
         height: meta.height,
         duration: meta.duration,
         status: "ready",
+        fit: defaultFit(),
       });
       added += 1;
     } catch (err) {
@@ -927,6 +1120,7 @@ async function encodeJob(job, specs, format, onFrameProgress) {
         const frame = await grabExportFrame(work, ctx, specs, t, {
           edgeMode: "soft",
           scale: EXPORT_SCALE,
+          fit: clampJobFit(job, specs),
         });
         frames.push({
           data: new Uint8Array(frame.data),
@@ -957,6 +1151,7 @@ async function encodeJob(job, specs, format, onFrameProgress) {
       const frame = await grabExportFrame(work, ctx, specs, t, {
         edgeMode: transparent ? "matte" : "soft",
         scale: EXPORT_SCALE,
+        fit: clampJobFit(job, specs),
       });
       const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
 
@@ -1145,6 +1340,20 @@ els.previewBoard.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     removeJob(removeBtn.getAttribute("data-remove"));
+    return;
+  }
+  const resetBtn = e.target.closest("[data-fit-reset]");
+  if (resetBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const id = resetBtn.getAttribute("data-fit-reset");
+    const job = queue.find((item) => item.id === id);
+    if (!job || exporting) return;
+    job.fit = defaultFit();
+    activeId = job.id;
+    const card = els.previewBoard.querySelector(`.job-card[data-id="${id}"]`);
+    if (card) paintCardPreview(card);
+    renderQueue();
     return;
   }
   const item = e.target.closest(".job-card");

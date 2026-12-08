@@ -522,6 +522,11 @@ a {
   letter-spacing: 0.04em;
 }
 
+.job-fit-reset {
+  font-size: 11px;
+  padding: 0;
+}
+
 .job-remove {
   width: 24px;
   height: 24px;
@@ -539,6 +544,38 @@ a {
   background:
     repeating-conic-gradient(#d9d9d5 0% 25%, #f2f2ee 0% 50%) 0 0 / 12px 12px;
   aspect-ratio: var(--ar-w, 1) / var(--ar-h, 1);
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+.job-frame.is-fitting,
+.job-card.is-active .job-frame:active {
+  cursor: grabbing;
+}
+
+.job-fit-hint {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(17, 17, 17, 0.55);
+  color: #fff;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.job-card.is-active .job-fit-hint,
+.job-frame:hover .job-fit-hint {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .job-preview {
@@ -546,6 +583,7 @@ a {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  pointer-events: none;
 }
 
 .job-video {
