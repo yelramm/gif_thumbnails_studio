@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#dfff4f" />
+    <title>GIF Studio</title>
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=Manrope:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <div class="brand-copy">
+            <p class="brand-kicker">动图缩略图导出工具</p>
+            <h1 class="brand-title">
+              GIF <span class="title-pill">Studio</span>
+            </h1>
+          </div>
+        </div>
+      </header>
+
+      <main class="studio">
+        <section id="showcase" class="panel panel-workspace" aria-label="预览与导入">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Workspace</p>
+              <h2 class="panel-title">Batch drop &amp; preview</h2>
+            </div>
+          </div>
+
+          <div
+            id="dropzone"
+            class="drop-strip"
+            aria-label="批量拖入视频区域"
+          >
+            <input
+              id="file-input"
+              class="file-input"
+              type="file"
+              accept="video/*,.mp4,.m4v,.mov,.webm"
+              multiple
+            />
+            <div id="drop-veil" class="drop-veil" hidden>
+              <p class="drop-veil-text">松开 · 批量导入</p>
+            </div>
+            <div class="drop-strip-inner">
+              <div class="drop-copy">
+                <span class="drop-strip-label">批量拖入视频区域</span>
+                <span class="drop-strip-hint">支持多选 / 拖入多个 MP4</span>
+              </div>
+              <div class="drop-actions">
+                <label for="file-input" class="btn btn-dark btn-sm">批量上传</label>
+                <button id="reset-btn" class="btn btn-ghost btn-sm" type="button">清空队列</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="preview-board-wrap">
+            <div id="queue-panel" class="preview-board-head" hidden>
+              <span id="queue-count">0 个视频</span>
+              <button id="clear-done-btn" class="text-link" type="button">清除已完成</button>
+            </div>
+            <div id="preview-board" class="preview-board">
+              <div id="empty-state" class="board-empty">
+                导入视频后，这里会为每个视频生成独立预览处理区
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="specs" class="panel panel-specs" aria-label="输出规格">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Specs</p>
+              <h2 class="panel-title">Canvas setup</h2>
+            </div>
+          </div>
+
+          <div class="spec-list">
+            <div class="spec-row duo">
+              <div class="spec-field">
+                <div class="spec-row-top">
+                  <label for="spec-width">画布宽</label>
+                  <span class="spec-edit">
+                    <input id="spec-width" type="number" min="64" max="512" step="2" value="200" />
+                    <span class="unit">px</span>
+                  </span>
+                </div>
+                <input id="spec-width-range" type="range" min="64" max="512" step="2" value="200" aria-label="画布宽滑杆" />
+              </div>
+              <div class="spec-field">
+                <div class="spec-row-top">
+                  <label for="spec-height">画布高</label>
+                  <span class="spec-edit">
+                    <input id="spec-height" type="number" min="64" max="512" step="2" value="200" />
+                    <span class="unit">px</span>
+                  </span>
+                </div>
+                <input id="spec-height-range" type="range" min="64" max="512" step="2" value="200" aria-label="画布高滑杆" />
+              </div>
+            </div>
+
+            <div class="spec-row duo">
+              <div class="spec-field">
+                <div class="spec-row-top">
+                  <label for="spec-padding">内边距</label>
+                  <span class="spec-edit">
+                    <input id="spec-padding" type="number" min="0" max="120" step="1" value="25" />
+                    <span class="unit">px</span>
+                  </span>
+                </div>
+                <input id="spec-padding-range" type="range" min="0" max="120" step="1" value="25" aria-label="内边距滑杆" />
+              </div>
+              <div class="spec-field">
+                <div class="spec-row-top">
+                  <label for="spec-radius">圆角</label>
+                  <span class="spec-edit">
+                    <input id="spec-radius" type="number" min="0" max="120" step="1" value="12" />
+                    <span class="unit">px</span>
+                  </span>
+                </div>
+                <input id="spec-radius-range" type="range" min="0" max="120" step="1" value="12" aria-label="圆角滑杆" />
+              </div>
+            </div>
+
+            <div class="spec-row">
+              <span>背景</span>
+              <span class="spec-bg-controls">
+                <select id="spec-bg" aria-label="背景预设">
+                  <option value="transparent" selected>透明</option>
+                  <option value="#ffffff">白色</option>
+                  <option value="#000000">黑色</option>
+                  <option value="custom">自定义</option>
+                </select>
+                <input
+                  id="spec-bg-color"
+                  class="spec-bg-color"
+                  type="color"
+                  value="#dfff4f"
+                  title="色盘自定义颜色"
+                  aria-label="色盘自定义颜色"
+                />
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section id="export" class="panel panel-export" aria-label="导出设置">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Export</p>
+              <h2 class="panel-title">Output</h2>
+            </div>
+          </div>
+
+          <div class="control-stack">
+            <div class="control-row control-inline">
+              <label for="export-format">导出格式</label>
+              <select id="export-format" class="format-select">
+                <option value="gif" selected>GIF</option>
+                <option value="webp">WebP 无损</option>
+              </select>
+            </div>
+
+            <div class="control-row">
+              <div class="control-label">
+                <label for="fps">帧率</label>
+                <span id="fps-value" class="control-value">12 FPS</span>
+              </div>
+              <input id="fps" type="range" min="6" max="24" step="1" value="12" />
+            </div>
+
+            <div class="control-row">
+              <div class="control-label">
+                <label for="max-duration">最长时长</label>
+                <span id="duration-value" class="control-value">4.0 s</span>
+              </div>
+              <input id="max-duration" type="range" min="1" max="10" step="0.5" value="4" />
+            </div>
+
+            <div class="control-row control-inline">
+              <span>预览循环</span>
+              <label class="check-pill">
+                <input id="loop-preview" type="checkbox" checked />
+                <span>ON</span>
+              </label>
+            </div>
+
+            <button id="export-btn" class="btn btn-dark" type="button" disabled>
+              导出 GIF
+            </button>
+
+            <div id="progress" class="progress" hidden>
+              <div class="progress-track">
+                <div id="progress-bar" class="progress-bar"></div>
+              </div>
+              <p id="progress-text" class="progress-text">导出进度</p>
+            </div>
+
+            <p id="status" class="status" role="status"></p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <p class="footer-legal">本地处理，不上传。默认导出 GIF（一位透明）；可选 WebP 无损动画，保留圆角透明软边。</p>
+      </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

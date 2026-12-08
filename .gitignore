@@ -1,0 +1,3 @@
+node_modules/
+fixtures/e2e-output.gif
+.DS_Store
