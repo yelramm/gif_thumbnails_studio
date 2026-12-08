@@ -254,6 +254,59 @@ function jobBaseName(job) {
     .slice(0, 40);
 }
 
+function sanitizeJobName(raw) {
+  return String(raw || "")
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
+    .trim()
+    .slice(0, 120);
+}
+
+function beginRenameJob(card, job) {
+  const nameEl = card.querySelector(".job-name");
+  if (!nameEl || nameEl.classList.contains("is-editing")) return;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "job-name-input";
+  input.value = job.name;
+  input.setAttribute("aria-label", "重命名");
+  input.spellcheck = false;
+
+  nameEl.classList.add("is-editing");
+  nameEl.replaceChildren(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const finish = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (commit) {
+      const next = sanitizeJobName(input.value);
+      if (next) job.name = next;
+    }
+    nameEl.classList.remove("is-editing");
+    nameEl.textContent = job.name;
+    nameEl.title = job.name;
+  };
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("pointerdown", (e) => e.stopPropagation());
+  input.addEventListener("dblclick", (e) => e.stopPropagation());
+}
+
 function statusLabel(status) {
   if (status === "ready") return "待导出";
   if (status === "running") return "导出中";
@@ -340,6 +393,13 @@ function createJobCard(job, index) {
   video.addEventListener("loadeddata", startPaint, { once: true });
   video.addEventListener("playing", () => ensurePreviewLoop());
   bindJobFitControls(card, job);
+
+  const nameEl = card.querySelector(".job-name");
+  nameEl.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    beginRenameJob(card, job);
+  });
 
   return card;
 }
