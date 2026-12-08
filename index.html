@@ -198,16 +198,10 @@
               </label>
             </div>
 
-            <button id="export-btn" class="btn btn-dark" type="button" disabled>
-              导出 GIF
+            <button id="export-btn" class="btn btn-dark btn-export" type="button" disabled>
+              <span id="export-btn-fill" class="btn-export-fill" aria-hidden="true"></span>
+              <span id="export-btn-label" class="btn-export-label">导出 GIF</span>
             </button>
-
-            <div id="progress" class="progress" hidden>
-              <div class="progress-track">
-                <div id="progress-bar" class="progress-bar"></div>
-              </div>
-              <p id="progress-text" class="progress-text">导出进度</p>
-            </div>
 
             <p id="status" class="status" role="status"></p>
           </div>

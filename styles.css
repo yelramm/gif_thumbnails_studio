@@ -222,6 +222,50 @@ a {
   transform: translateY(-1px);
 }
 
+.btn-export {
+  --export-progress: 0%;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  width: 100%;
+}
+
+.btn-export-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--export-progress);
+  background: var(--acid);
+  pointer-events: none;
+  z-index: 0;
+  transition: width 0.12s linear;
+}
+
+.btn-export-label {
+  position: relative;
+  z-index: 1;
+}
+
+.btn-export.is-busy {
+  background: var(--ink) !important;
+  transform: none !important;
+  cursor: progress;
+}
+
+.btn-export.is-busy .btn-export-label {
+  color: transparent;
+  background: linear-gradient(
+    90deg,
+    var(--ink) 0%,
+    var(--ink) var(--export-progress),
+    #fff var(--export-progress),
+    #fff 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
 .btn-ghost {
   background: rgba(255, 255, 255, 0.8);
   color: var(--ink);
@@ -872,31 +916,6 @@ input[type="range"]::-moz-range-thumb {
   margin: 0;
 }
 
-.progress {
-  display: grid;
-  gap: 6px;
-}
-
-.progress[hidden] {
-  display: none !important;
-}
-
-.progress-track {
-  height: 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.8);
-  overflow: hidden;
-}
-
-.progress-bar {
-  width: 0%;
-  height: 100%;
-  background: var(--ink);
-  transition: width 0.15s linear;
-}
-
-.progress-text,
 .status {
   margin: 0;
   font-size: 11px;

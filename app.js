@@ -34,6 +34,8 @@ const els = {
   emptyState: document.getElementById("empty-state"),
   previewBoard: document.getElementById("preview-board"),
   exportBtn: document.getElementById("export-btn"),
+  exportBtnFill: document.getElementById("export-btn-fill"),
+  exportBtnLabel: document.getElementById("export-btn-label"),
   exportFormat: document.getElementById("export-format"),
   resetBtn: document.getElementById("reset-btn"),
   clearDoneBtn: document.getElementById("clear-done-btn"),
@@ -44,9 +46,6 @@ const els = {
   maxDuration: document.getElementById("max-duration"),
   durationValue: document.getElementById("duration-value"),
   loopPreview: document.getElementById("loop-preview"),
-  progress: document.getElementById("progress"),
-  progressBar: document.getElementById("progress-bar"),
-  progressText: document.getElementById("progress-text"),
   status: document.getElementById("status"),
   specWidth: document.getElementById("spec-width"),
   specHeight: document.getElementById("spec-height"),
@@ -227,10 +226,24 @@ function formatLabel(format = readExportFormat()) {
   return format === "webp" ? "WebP" : "GIF";
 }
 
+function setExportProgress(pct, labelText) {
+  const p = Math.max(0, Math.min(100, Math.round(pct)));
+  els.exportBtn.style.setProperty("--export-progress", `${p}%`);
+  if (els.exportBtnFill) els.exportBtnFill.style.width = `${p}%`;
+  els.exportBtn.classList.toggle("is-busy", exporting && p > 0);
+  if (labelText != null && els.exportBtnLabel) {
+    els.exportBtnLabel.textContent = labelText;
+  }
+  els.exportBtn.setAttribute("aria-valuenow", String(p));
+}
+
 function updateExportLabel() {
   const n = queue.length;
   const label = formatLabel();
-  els.exportBtn.textContent = n > 1 ? `批量导出 ${label}（${n}）` : `导出 ${label}`;
+  if (!exporting) {
+    setExportProgress(0, n > 1 ? `批量导出 ${label}（${n}）` : `导出 ${label}`);
+    els.exportBtn.classList.remove("is-busy");
+  }
   els.exportBtn.disabled = exporting || n === 0;
 }
 
@@ -1143,8 +1156,7 @@ function clearQueue({ keepStatus = false } = {}) {
   queue = [];
   activeId = null;
 
-  els.progress.hidden = true;
-  els.progressBar.style.width = "0%";
+  setExportProgress(0);
   renderQueue();
   if (!keepStatus) setStatus("");
 }
@@ -1287,9 +1299,7 @@ async function exportBatch() {
 
   exporting = true;
   updateExportLabel();
-  els.progressBar.style.width = "0%";
-  els.progressText.textContent = `开始批量导出 ${label}…`;
-  els.progress.hidden = false;
+  setExportProgress(0, queue.length > 1 ? `批量导出 ${label} 0%` : `导出 ${label} 0%`);
   setStatus("");
 
   for (const video of allJobVideos()) video.pause();
@@ -1305,18 +1315,25 @@ async function exportBatch() {
       renderQueue();
       await selectJob(job.id);
 
-      els.progressText.textContent = `批量导出 ${label} ${q + 1}/${queue.length}：${job.name}`;
-      els.progressBar.style.width = `${Math.round((q / queue.length) * 100)}%`;
+      const basePct = Math.round((q / queue.length) * 100);
+      setExportProgress(
+        basePct,
+        queue.length > 1
+          ? `批量 ${q + 1}/${queue.length} · ${basePct}%`
+          : `导出 ${label} ${basePct}%`
+      );
 
       try {
-        const result = await encodeJob(job, specs, format, (frame, total, phase) => {
-          const local = frame / total;
+        const result = await encodeJob(job, specs, format, (frame, total) => {
+          const local = frame / Math.max(1, total);
           const overall = ((q + local) / queue.length) * 100;
-          els.progressBar.style.width = `${Math.round(overall)}%`;
-          const phaseText = phase === "encode" && format === "webp" && frame === total
-            ? "编码中"
-            : `${frame}/${total} 帧`;
-          els.progressText.textContent = `批量 ${q + 1}/${queue.length} · ${job.name} · ${phaseText}`;
+          const pct = Math.round(overall);
+          setExportProgress(
+            pct,
+            queue.length > 1
+              ? `批量 ${q + 1}/${queue.length} · ${pct}%`
+              : `导出 ${label} ${pct}%`
+          );
         });
 
         downloadBlob(result.blob, result.filename);
@@ -1333,8 +1350,7 @@ async function exportBatch() {
       renderQueue();
     }
 
-    els.progressBar.style.width = "100%";
-    els.progressText.textContent = "批量完成";
+    setExportProgress(100, "导出完成");
     if (failed === 0) {
       setStatus(
         `已批量导出 ${success} 个 ${label}（${specs.width}×${specs.height}，圆角 ${specs.radius}px）。`,
