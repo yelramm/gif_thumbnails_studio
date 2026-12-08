@@ -9,6 +9,7 @@ const DEFAULTS = {
   background: "transparent",
 };
 const SUPER_SCALE = 4;
+const EXPORT_SCALE = 8;
 const ALPHA_CUTOFF = 128;
 
 const els = {
@@ -348,8 +349,8 @@ function drawCover(ctx, video, x, y, w, h) {
   ctx.drawImage(video, sx, sy, sw, sh, x, y, w, h);
 }
 
-function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = true } = {}) {
-  const { width, height, padding, contentW, contentH, radius, background } = specs;
+function buildRoundedContent(video, specs, scale) {
+  const { width, height, padding, contentW, contentH, radius } = specs;
   const hiW = width * scale;
   const hiH = height * scale;
   const hiPad = padding * scale;
@@ -364,40 +365,71 @@ function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = 
 
   hiCtx.clearRect(0, 0, hiW, hiH);
   hiCtx.save();
-  roundRectPath(hiCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
-  hiCtx.clip();
   hiCtx.imageSmoothingEnabled = true;
   hiCtx.imageSmoothingQuality = "high";
+  roundRectPath(hiCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
+  hiCtx.clip();
   drawCover(hiCtx, video, hiPad, hiPad, hiContentW, hiContentH);
   hiCtx.restore();
 
+  // Soft coverage mask (blurred) so downsampling keeps a smooth silhouette.
   const mask = document.createElement("canvas");
   mask.width = hiW;
   mask.height = hiH;
-  const maskCtx = mask.getContext("2d");
+  const maskCtx = mask.getContext("2d", { alpha: true });
   maskCtx.clearRect(0, 0, hiW, hiH);
   maskCtx.fillStyle = "#000";
+  const blurPx = Math.max(0.6, scale * 0.35);
+  maskCtx.filter = `blur(${blurPx}px)`;
   roundRectPath(maskCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
   maskCtx.fill();
+  maskCtx.filter = "none";
 
   hiCtx.globalCompositeOperation = "destination-in";
   hiCtx.drawImage(mask, 0, 0);
   hiCtx.globalCompositeOperation = "source-over";
 
-  outCtx.clearRect(0, 0, width, height);
-  if (background !== "transparent") {
-    outCtx.fillStyle = background;
-    outCtx.fillRect(0, 0, width, height);
-  }
+  return { hiCanvas, hiW, hiH };
+}
+
+function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = true } = {}) {
+  const { width, height, background } = specs;
+  const { hiCanvas, hiW, hiH } = buildRoundedContent(video, specs, scale);
+
   outCtx.imageSmoothingEnabled = true;
   outCtx.imageSmoothingQuality = "high";
+  outCtx.clearRect(0, 0, width, height);
+
+  if (background !== "transparent") {
+    // Bake anti-aliased fringe into opaque pixels at high res, then downsample.
+    const composed = document.createElement("canvas");
+    composed.width = hiW;
+    composed.height = hiH;
+    const cctx = composed.getContext("2d", { alpha: false });
+    cctx.fillStyle = background;
+    cctx.fillRect(0, 0, hiW, hiH);
+    cctx.imageSmoothingEnabled = true;
+    cctx.imageSmoothingQuality = "high";
+    cctx.drawImage(hiCanvas, 0, 0);
+    outCtx.drawImage(composed, 0, 0, hiW, hiH, 0, 0, width, height);
+    return;
+  }
+
+  // Transparent output: keep soft alpha for WebP; GIF will binary later.
   outCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
 
-  if (background === "transparent" && binaryAlpha) {
+  if (binaryAlpha) {
     const img = outCtx.getImageData(0, 0, width, height);
     const data = img.data;
     for (let i = 0; i < data.length; i += 4) {
-      data[i + 3] = data[i + 3] >= ALPHA_CUTOFF ? 255 : 0;
+      if (data[i + 3] >= ALPHA_CUTOFF) {
+        data[i + 3] = 255;
+      } else {
+        data[i] = 0;
+        data[i + 1] = 0;
+        data[i + 2] = 0;
+        data[i + 3] = 0;
+      }
     }
     outCtx.putImageData(img, 0, 0);
   }
@@ -507,17 +539,17 @@ function contentLooksEmpty(imageData, specs) {
   return samples > 0 && colorful / samples < 0.08;
 }
 
-async function grabExportFrame(video, ctx, specs, t, { binaryAlpha = true } = {}) {
+async function grabExportFrame(video, ctx, specs, t, { binaryAlpha = true, scale = EXPORT_SCALE } = {}) {
   let lastData = null;
   for (let attempt = 0; attempt < 4; attempt++) {
-    const seekTo = attempt === 0 ? t : Math.min((video.duration || t + 0.05), t + attempt * 0.04);
+    const seekTo = attempt === 0 ? t : Math.min(video.duration || t + 0.05, t + attempt * 0.04);
     await seekVideo(video, seekTo);
     await waitForPaintedFrame(video);
     if (video.readyState < 2) {
       await sleep(40);
     }
 
-    renderFrame(ctx, video, specs, SUPER_SCALE, { binaryAlpha });
+    renderFrame(ctx, video, specs, scale, { binaryAlpha });
     lastData = ctx.getImageData(0, 0, specs.width, specs.height);
     if (video.videoWidth > 0 && !contentLooksEmpty(lastData, specs)) {
       return lastData;
@@ -826,7 +858,11 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
       for (let i = 0; i < frameCount; i++) {
         const t = Math.min(duration, i / fps);
-        const frame = await grabExportFrame(work, ctx, specs, t, { binaryAlpha: false });
+        // Soft alpha + lossless WebP keeps truly smooth rounded corners.
+        const frame = await grabExportFrame(work, ctx, specs, t, {
+          binaryAlpha: false,
+          scale: EXPORT_SCALE,
+        });
         frames.push({
           data: new Uint8Array(frame.data),
           duration: delayMs,
@@ -852,7 +888,11 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
     for (let i = 0; i < frameCount; i++) {
       const t = Math.min(duration, i / fps);
-      const frame = await grabExportFrame(work, ctx, specs, t, { binaryAlpha: true });
+      // Opaque BG: smooth fringe baked in. Transparent GIF: 1-bit alpha (format limit).
+      const frame = await grabExportFrame(work, ctx, specs, t, {
+        binaryAlpha: transparent,
+        scale: EXPORT_SCALE,
+      });
       const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
 
       gif.writeFrame(index, specs.width, specs.height, {
