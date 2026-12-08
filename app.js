@@ -9,8 +9,9 @@ const DEFAULTS = {
   background: "transparent",
 };
 const SUPER_SCALE = 4;
-const EXPORT_SCALE = 8;
+const EXPORT_SCALE = 12;
 const ALPHA_CUTOFF = 128;
+const MATTE_CLEAR_ALPHA = 10;
 
 const els = {
   dropzone: document.getElementById("dropzone"),
@@ -233,7 +234,8 @@ function paintCardPreview(card) {
     canvas.height = specs.height;
   }
   const ctx = canvas.getContext("2d", { alpha: true });
-  renderFrame(ctx, video, specs, 2);
+  // Preview keeps soft alpha so rounded corners look smooth on the checkerboard.
+  renderFrame(ctx, video, specs, 2, { edgeMode: "soft" });
 }
 
 function paintAllPreviews() {
@@ -381,6 +383,7 @@ function buildRoundedContent(video, specs, scale) {
   hiCanvas.height = hiH;
   const hiCtx = hiCanvas.getContext("2d", { alpha: true });
 
+  // Draw photo clipped to round-rect (browser AA on clip edge).
   hiCtx.clearRect(0, 0, hiW, hiH);
   hiCtx.save();
   hiCtx.imageSmoothingEnabled = true;
@@ -390,18 +393,15 @@ function buildRoundedContent(video, specs, scale) {
   drawCover(hiCtx, video, hiPad, hiPad, hiContentW, hiContentH);
   hiCtx.restore();
 
-  // Soft coverage mask (blurred) so downsampling keeps a smooth silhouette.
+  // Coverage mask uses canvas AA (no hard binary cut) for PS-like soft silhouette.
   const mask = document.createElement("canvas");
   mask.width = hiW;
   mask.height = hiH;
   const maskCtx = mask.getContext("2d", { alpha: true });
   maskCtx.clearRect(0, 0, hiW, hiH);
-  maskCtx.fillStyle = "#000";
-  const blurPx = Math.max(0.6, scale * 0.35);
-  maskCtx.filter = `blur(${blurPx}px)`;
+  maskCtx.fillStyle = "#ffffff";
   roundRectPath(maskCtx, hiPad, hiPad, hiContentW, hiContentH, hiRadius);
   maskCtx.fill();
-  maskCtx.filter = "none";
 
   hiCtx.globalCompositeOperation = "destination-in";
   hiCtx.drawImage(mask, 0, 0);
@@ -410,7 +410,29 @@ function buildRoundedContent(video, specs, scale) {
   return { hiCanvas, hiW, hiH };
 }
 
-function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = true } = {}) {
+function chooseMatteHex(hiCanvas) {
+  const ctx = hiCanvas.getContext("2d", { willReadFrequently: true });
+  const { width, height } = hiCanvas;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < data.length; i += 32) {
+    if (data[i + 3] < 200) continue;
+    sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+    count += 1;
+  }
+  const avg = count ? sum / count : 128;
+  // Bright subject → black matte fringe; dark subject → white matte fringe.
+  return avg >= 150 ? "#000000" : "#ffffff";
+}
+
+/**
+ * Transparent round-rect like Photoshop:
+ * - soft: keep real smooth alpha (WebP / preview)
+ * - matte: secretly composite on white/black, bake AA fringe into RGB,
+ *   then punch only the pure outside back to transparent (GIF-friendly)
+ */
+function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { edgeMode = "auto" } = {}) {
   const { width, height, background } = specs;
   const { hiCanvas, hiW, hiH } = buildRoundedContent(video, specs, scale);
 
@@ -419,7 +441,6 @@ function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = 
   outCtx.clearRect(0, 0, width, height);
 
   if (background !== "transparent") {
-    // Bake anti-aliased fringe into opaque pixels at high res, then downsample.
     const composed = document.createElement("canvas");
     composed.width = hiW;
     composed.height = hiH;
@@ -433,24 +454,50 @@ function renderFrame(outCtx, video, specs, scale = SUPER_SCALE, { binaryAlpha = 
     return;
   }
 
-  // Transparent output: keep soft alpha for WebP; GIF will binary later.
-  outCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
+  const mode = edgeMode === "auto" ? "soft" : edgeMode;
 
-  if (binaryAlpha) {
-    const img = outCtx.getImageData(0, 0, width, height);
-    const data = img.data;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3] >= ALPHA_CUTOFF) {
-        data[i + 3] = 255;
-      } else {
-        data[i] = 0;
-        data[i + 1] = 0;
-        data[i + 2] = 0;
-        data[i + 3] = 0;
-      }
-    }
-    outCtx.putImageData(img, 0, 0);
+  if (mode === "soft") {
+    outCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
+    return;
   }
+
+  // Matte bake → key outside back to transparent.
+  const matteHex = chooseMatteHex(hiCanvas);
+  const matted = document.createElement("canvas");
+  matted.width = hiW;
+  matted.height = hiH;
+  const mctx = matted.getContext("2d", { alpha: false });
+  mctx.fillStyle = matteHex;
+  mctx.fillRect(0, 0, hiW, hiH);
+  mctx.imageSmoothingEnabled = true;
+  mctx.imageSmoothingQuality = "high";
+  mctx.drawImage(hiCanvas, 0, 0);
+
+  // Coverage guide (soft alpha) at output size — never key holes inside the subject.
+  const cover = document.createElement("canvas");
+  cover.width = width;
+  cover.height = height;
+  const coverCtx = cover.getContext("2d", { alpha: true });
+  coverCtx.imageSmoothingEnabled = true;
+  coverCtx.imageSmoothingQuality = "high";
+  coverCtx.clearRect(0, 0, width, height);
+  coverCtx.drawImage(hiCanvas, 0, 0, hiW, hiH, 0, 0, width, height);
+  const coverData = coverCtx.getImageData(0, 0, width, height).data;
+
+  outCtx.drawImage(matted, 0, 0, hiW, hiH, 0, 0, width, height);
+  const img = outCtx.getImageData(0, 0, width, height);
+  const data = img.data;
+  for (let i = 0; i < data.length; i += 4) {
+    if (coverData[i + 3] <= MATTE_CLEAR_ALPHA) {
+      data[i] = 0;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+      data[i + 3] = 0;
+    } else {
+      data[i + 3] = 255;
+    }
+  }
+  outCtx.putImageData(img, 0, 0);
 }
 
 function waitForVideoEvent(video, eventName, timeoutMs = 15000) {
@@ -557,7 +604,7 @@ function contentLooksEmpty(imageData, specs) {
   return samples > 0 && colorful / samples < 0.08;
 }
 
-async function grabExportFrame(video, ctx, specs, t, { binaryAlpha = true, scale = EXPORT_SCALE } = {}) {
+async function grabExportFrame(video, ctx, specs, t, { edgeMode = "soft", scale = EXPORT_SCALE } = {}) {
   let lastData = null;
   for (let attempt = 0; attempt < 4; attempt++) {
     const seekTo = attempt === 0 ? t : Math.min(video.duration || t + 0.05, t + attempt * 0.04);
@@ -567,7 +614,7 @@ async function grabExportFrame(video, ctx, specs, t, { binaryAlpha = true, scale
       await sleep(40);
     }
 
-    renderFrame(ctx, video, specs, scale, { binaryAlpha });
+    renderFrame(ctx, video, specs, scale, { edgeMode });
     lastData = ctx.getImageData(0, 0, specs.width, specs.height);
     if (video.videoWidth > 0 && !contentLooksEmpty(lastData, specs)) {
       return lastData;
@@ -876,9 +923,9 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
       for (let i = 0; i < frameCount; i++) {
         const t = Math.min(duration, i / fps);
-        // Soft alpha + lossless WebP keeps truly smooth rounded corners.
+        // Soft alpha + lossless WebP = Photoshop-like smooth transparent corners.
         const frame = await grabExportFrame(work, ctx, specs, t, {
-          binaryAlpha: false,
+          edgeMode: "soft",
           scale: EXPORT_SCALE,
         });
         frames.push({
@@ -906,9 +953,9 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
     for (let i = 0; i < frameCount; i++) {
       const t = Math.min(duration, i / fps);
-      // Opaque BG: smooth fringe baked in. Transparent GIF: 1-bit alpha (format limit).
+      // Transparent GIF: matte on white/black to bake AA, then key outside back to transparent.
       const frame = await grabExportFrame(work, ctx, specs, t, {
-        binaryAlpha: transparent,
+        edgeMode: transparent ? "matte" : "soft",
         scale: EXPORT_SCALE,
       });
       const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
