@@ -430,9 +430,101 @@ function waitForVideoEvent(video, eventName, timeoutMs = 15000) {
 }
 
 async function seekVideo(video, time) {
-  if (Math.abs(video.currentTime - time) < 0.0005) return;
-  video.currentTime = time;
+  const target = Math.max(0, time);
+  if (Math.abs(video.currentTime - target) < 0.0005 && video.readyState >= 2) {
+    return;
+  }
+  video.currentTime = target;
   await waitForVideoEvent(video, "seeked");
+}
+
+async function waitForPaintedFrame(video) {
+  if (typeof video.requestVideoFrameCallback === "function") {
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      const id = video.requestVideoFrameCallback(() => finish());
+      setTimeout(() => {
+        try {
+          video.cancelVideoFrameCallback?.(id);
+        } catch {
+          /* ignore */
+        }
+        finish();
+      }, 250);
+    });
+    return;
+  }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+}
+
+async function primeVideoDecoder(video) {
+  if (video.readyState < 1) {
+    await waitForVideoEvent(video, "loadedmetadata");
+  }
+  if (video.readyState < 2) {
+    await waitForVideoEvent(video, "loadeddata");
+  }
+
+  // Warm the decoder so frame 0 is not an empty clear color.
+  const warmAt = Math.min(0.08, Math.max(0, (video.duration || 0.2) * 0.05));
+  await seekVideo(video, warmAt);
+  await waitForPaintedFrame(video);
+  await seekVideo(video, 0);
+  await waitForPaintedFrame(video);
+
+  if (!video.videoWidth || !video.videoHeight) {
+    throw new Error("视频画面尚未就绪");
+  }
+}
+
+function contentLooksEmpty(imageData, specs) {
+  const { width, padding, contentW, contentH } = specs;
+  const data = imageData.data;
+  let samples = 0;
+  let colorful = 0;
+  const stepX = Math.max(1, Math.floor(contentW / 8));
+  const stepY = Math.max(1, Math.floor(contentH / 8));
+
+  for (let y = padding; y < padding + contentH; y += stepY) {
+    for (let x = padding; x < padding + contentW; x += stepX) {
+      const i = (y * width + x) * 4;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+      samples += 1;
+      // Opaque and not near flat fill noise.
+      if (a > 16 && (Math.abs(r - g) > 8 || Math.abs(g - b) > 8 || Math.abs(r - b) > 8 || r < 240 || g < 240 || b < 240)) {
+        colorful += 1;
+      }
+    }
+  }
+  return samples > 0 && colorful / samples < 0.08;
+}
+
+async function grabExportFrame(video, ctx, specs, t, { binaryAlpha = true } = {}) {
+  let lastData = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const seekTo = attempt === 0 ? t : Math.min((video.duration || t + 0.05), t + attempt * 0.04);
+    await seekVideo(video, seekTo);
+    await waitForPaintedFrame(video);
+    if (video.readyState < 2) {
+      await sleep(40);
+    }
+
+    renderFrame(ctx, video, specs, SUPER_SCALE, { binaryAlpha });
+    lastData = ctx.getImageData(0, 0, specs.width, specs.height);
+    if (video.videoWidth > 0 && !contentLooksEmpty(lastData, specs)) {
+      return lastData;
+    }
+    await sleep(30 + attempt * 20);
+  }
+  return lastData;
 }
 
 function buildTransparentIndex(rgba, paletteSize = 255, transparent) {
@@ -707,12 +799,11 @@ async function encodeJob(job, specs, format, onFrameProgress) {
   work.muted = true;
   work.playsInline = true;
   work.preload = "auto";
+  work.crossOrigin = "anonymous";
   work.src = job.url;
 
   try {
-    if (work.readyState < 1) {
-      await waitForVideoEvent(work, "loadedmetadata");
-    }
+    await primeVideoDecoder(work);
 
     const fps = Number(els.fps.value);
     const maxDuration = Number(els.maxDuration.value);
@@ -735,13 +826,9 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
       for (let i = 0; i < frameCount; i++) {
         const t = Math.min(duration, i / fps);
-        await seekVideo(work, t);
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-        renderFrame(ctx, work, specs, SUPER_SCALE, { binaryAlpha: false });
-        const { data } = ctx.getImageData(0, 0, specs.width, specs.height);
+        const frame = await grabExportFrame(work, ctx, specs, t, { binaryAlpha: false });
         frames.push({
-          data: new Uint8Array(data),
+          data: new Uint8Array(frame.data),
           duration: delayMs,
           config: { lossless: 1, quality: 100 },
         });
@@ -765,18 +852,16 @@ async function encodeJob(job, specs, format, onFrameProgress) {
 
     for (let i = 0; i < frameCount; i++) {
       const t = Math.min(duration, i / fps);
-      await seekVideo(work, t);
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-      renderFrame(ctx, work, specs);
-      const { data } = ctx.getImageData(0, 0, specs.width, specs.height);
-      const { index, palette } = buildTransparentIndex(data, 255, transparent);
+      const frame = await grabExportFrame(work, ctx, specs, t, { binaryAlpha: true });
+      const { index, palette } = buildTransparentIndex(frame.data, 255, transparent);
 
       gif.writeFrame(index, specs.width, specs.height, {
         palette,
         delay: delayCs,
         transparent,
         transparentIndex: 0,
+        // Full frames so Finder/Quick Look can use frame 0 as a real thumbnail.
+        dispose: 1,
         repeat: 0,
       });
 
