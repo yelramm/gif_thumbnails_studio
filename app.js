@@ -2,8 +2,8 @@ import { GIFEncoder, quantize, applyPalette } from "./vendor/gifenc.esm.js";
 import { encodeAnimation } from "./vendor/wasm-webp/index.js";
 
 const DEFAULTS = {
-  width: 200,
-  height: 200,
+  width: 140,
+  height: 140,
   padding: 25,
   radius: 12,
   background: "transparent",
